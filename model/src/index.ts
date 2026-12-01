@@ -1,7 +1,20 @@
 import strings from "@milaboratories/strings";
 import { kind } from "@platforma-open/milaboratories.redefine-clonotypes.kind";
-import type { AxisSpec, InferOutputsType, TreeNodeAccessor } from "@platforma-sdk/model";
-import { BlockModelV3 } from "@platforma-sdk/model";
+import type {
+  AxisSpec,
+  DatasetOption,
+  InferOutputsType,
+  PlRef,
+  PObjectSpec,
+  TreeNodeAccessor,
+} from "@platforma-sdk/model";
+import {
+  BlockModelV3,
+  buildDatasetOptions,
+  createGlobalPObjectId,
+  deriveDistinctLabels,
+  isPColumnSpec,
+} from "@platforma-sdk/model";
 import { blockDataModel } from "./dataModel";
 import { defaultSubtitle, labelFromParams } from "./label";
 import type { BlockArgs } from "./types";
@@ -55,6 +68,24 @@ function parseNumberingStats(tsv: string | undefined):
   return { total, numbered: Math.max(numberedH, numberedKL), unnumberedSamples };
 }
 
+// Key axes of the chain (bulk) and receptor (single-cell) datasets whose subsets this block accepts.
+const DATASET_KEY_AXES: ReadonlySet<string> = new Set([
+  "pl7.app/vdj/clonotypeKey",
+  "pl7.app/vdj/scClonotypeKey",
+]);
+
+/** Same axis name and domain: the workflow's test for the subset's chain (process.tpl.tengo). */
+function isSameKeyAxis(a: AxisSpec, b: AxisSpec): boolean {
+  const da = a.domain ?? {};
+  const db = b.domain ?? {};
+  const keys = Object.keys(da);
+  return (
+    a.name === b.name &&
+    keys.length === Object.keys(db).length &&
+    keys.every((k) => da[k] === db[k])
+  );
+}
+
 /** On CDR3 numbering the ANARCI fields are Null, or errored in older runs; a Null log never settles. */
 function isCdr3Numbering(outputs: TreeNodeAccessor | undefined, chainIdx: number): boolean {
   return (
@@ -85,8 +116,14 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
       (!Number.isInteger(data.topClonotypes) || data.topClonotypes < 2)
     )
       throw new Error("Number of top clonotypes must be 2 or more");
-    const { subtitleLabel: _, ...rest } = data;
-    return { ...rest, paramsLabel: labelFromParams(data) };
+    const { subtitleLabel: _, filterRef, ...rest } = data;
+    return {
+      ...rest,
+      paramsLabel: labelFromParams(data),
+      ...(filterRef !== undefined && {
+        inputFilter: createGlobalPObjectId(filterRef.blockId, filterRef.name),
+      }),
+    };
   })
 
   // Inverse of the kind's init-params contract: every field a user sets by
@@ -94,6 +131,7 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
   // never templated.
   .templateParams((data) => ({
     inputRef: data.inputRef,
+    filterRef: data.filterRef,
     selectedChainRefs: data.selectedChainRefs,
     clonotypeDefinition: data.clonotypeDefinition,
     numberingScheme: data.numberingScheme,
@@ -103,7 +141,7 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
     cpu: data.cpu,
   }))
 
-  .output("inputOptions", (ctx) => {
+  .output("inputOptions", (ctx): DatasetOption[] => {
     // Discover clonotyping runs by finding anchor columns with clonotypingRunId.
     const options =
       ctx.resultPool.getOptions(
@@ -181,11 +219,51 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
       labelCounts.set(opt.label, (labelCounts.get(opt.label) ?? 0) + 1);
     }
 
-    return deduplicated.map(({ blockLabel, ...opt }) => {
+    const runs = deduplicated.map(({ blockLabel, ...opt }) => {
       if ((labelCounts.get(opt.label) ?? 0) > 1 && blockLabel) {
         return { ...opt, label: `${opt.label} / ${blockLabel}` };
       }
       return opt;
+    });
+
+    // Subsets of every chain or receptor dataset, listed under their run. A subset applies to
+    // its own chain only.
+    const runIdOf = (ref: PlRef) =>
+      ctx.resultPool.getPColumnSpecByRef(ref)?.axesSpec[1]?.domain?.[
+        "pl7.app/vdj/clonotypingRunId"
+      ];
+    const datasets =
+      buildDatasetOptions(ctx, {
+        primary: (spec) =>
+          isPColumnSpec(spec) &&
+          spec.annotations?.["pl7.app/isAnchor"] === "true" &&
+          spec.axesSpec.length === 2 &&
+          spec.axesSpec[0].name === "pl7.app/sampleId" &&
+          DATASET_KEY_AXES.has(spec.axesSpec[1].name) &&
+          spec.axesSpec[1].domain?.["pl7.app/redefined-by"] === undefined,
+        // Only subsets keyed by the clonotype axis alone
+        filter: (spec) =>
+          isPColumnSpec(spec) &&
+          spec.axesSpec.length === 1 &&
+          DATASET_KEY_AXES.has(spec.axesSpec[0].name),
+        requireEnrichments: false,
+      }) ?? [];
+
+    return runs.map((primary): DatasetOption => {
+      const runId = runIdOf(primary.ref);
+      const runDatasets = datasets.filter((d) => runIdOf(d.primary.ref) === runId);
+      const filters = runDatasets.flatMap((d) => d.filters ?? []);
+      if (filters.length === 0) return { primary };
+      // Labelled together with the run's datasets, as the SDK does per dataset, so that
+      // same-named subsets of different chains get the chain in their label.
+      const specs = [...filters, ...runDatasets.map((d) => d.primary)].map((o) =>
+        ctx.resultPool.getPColumnSpecByRef(o.ref),
+      );
+      if (specs.some((s) => s === undefined)) return { primary, filters };
+      const labels = deriveDistinctLabels(specs as PObjectSpec[], {
+        formatters: { native: () => undefined },
+      });
+      return { primary, filters: filters.map((f, i) => ({ ...f, label: labels[i] })) };
     });
   })
 
@@ -206,6 +284,15 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
 
     const runId = runSpec.axesSpec[1]?.domain?.["pl7.app/vdj/clonotypingRunId"];
     if (!runId) return undefined;
+
+    // A subset is keyed by the clonotype axis of the chain (bulk) or receptor (single-cell) it
+    // was made on: only that chain is offered.
+    const filterRef = ctx.data.filterRef;
+    const subsetAxis =
+      filterRef === undefined
+        ? undefined
+        : ctx.resultPool.getPColumnSpecByRef(filterRef)?.axesSpec[0];
+    if (filterRef !== undefined && subsetAxis === undefined) return undefined;
 
     // Find all chain/isotype tables associated with this run
     return ctx.resultPool
@@ -238,8 +325,12 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
       )
       .filter((opt) => {
         // Exclude chains already redefined by this or another redefine-clonotypes block
-        const spec = ctx.resultPool.getPColumnSpecByRef(opt.ref);
-        return spec?.axesSpec[1]?.domain?.["pl7.app/redefined-by"] === undefined;
+        const keyAxis = ctx.resultPool.getPColumnSpecByRef(opt.ref)?.axesSpec[1];
+        if (keyAxis?.domain?.["pl7.app/redefined-by"] !== undefined) return false;
+        // With a subset, only the chain it was made on
+        return (
+          subsetAxis === undefined || (keyAxis !== undefined && isSameKeyAxis(keyAxis, subsetAxis))
+        );
       })
       .map((opt) => ({ value: opt.ref, label: opt.label }));
   })

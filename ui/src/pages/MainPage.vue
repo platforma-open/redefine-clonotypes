@@ -1,14 +1,15 @@
 <script setup lang="ts">
 import { defaultSubtitle } from "@platforma-open/milaboratories.redefine-clonotypes.model";
-import type { PlRef } from "@platforma-sdk/model";
+import type { DatasetSelection } from "@platforma-sdk/model";
+import { createDatasetSelection, createPrimaryRef, plRefsEqual } from "@platforma-sdk/model";
 import {
   PlAccordionSection,
   PlAlert,
   PlBlockPage,
   PlBtnGhost,
+  PlDatasetSelector,
   PlDropdown,
   PlDropdownMulti,
-  PlDropdownRef,
   PlLogView,
   PlMaskIcon24,
   PlNumberField,
@@ -66,33 +67,54 @@ watchEffect(() => {
 // Stable fingerprint of chain options — reduces the option array to a primitive string
 // so Vue's watch compares by value, not reference. This prevents false triggers from
 // model re-evaluations that produce new array objects with identical contents.
+// Built from the refs: runs with the same chains have the same labels.
 const chainOptionsKey = computed(() => {
   const options = app.model.outputs.chainOptions;
   if (!options || options.length === 0) return "";
-  return options.map((opt) => opt.label).join("\0");
+  return options.map((opt) => `${opt.value.blockId}/${opt.value.name}`).join("\0");
 });
 
-// Auto-select all chains when options genuinely change (e.g., run switch or initial load).
-// Only triggers when selectedChainRefs is empty — avoids overriding manual deselections.
+// Keep the selected chains that are still offered, or select all when none is (run switch,
+// initial load). A subset offers only its own chain, so this also drops the other chains when
+// a subset is picked, or when the subset moves to another chain.
 watch(
   chainOptionsKey,
   () => {
     const options = app.model.outputs.chainOptions;
     if (!options || options.length === 0) return;
-    if (app.model.data.selectedChainRefs.length === 0) {
+    const selected = app.model.data.selectedChainRefs;
+    const kept = selected.filter((ref) => options.some((opt) => plRefsEqual(opt.value, ref, true)));
+    if (kept.length === 0) {
       app.model.data.selectedChainRefs = options.map((opt) => opt.value);
+    } else if (kept.length < selected.length) {
+      app.model.data.selectedChainRefs = kept;
     }
   },
   { immediate: true },
 );
 
-// Clear dependent args when the user switches to a different VDJ dataset
-function setMixcrRun(newRef: PlRef | undefined) {
-  app.model.data.inputRef = newRef;
-  app.model.data.selectedChainRefs = [];
-  app.model.data.numberingScheme = undefined;
-  app.model.data.clonotypeDefinition = [];
-}
+// The selector picks a run, or a run plus a subset of one of its chains.
+// Switching the run clears its dependent args; switching only the subset keeps them (the
+// chain watch above drops chains the subset doesn't cover).
+const inputSelection = computed<DatasetSelection | undefined>({
+  get: () => {
+    const { inputRef, filterRef } = app.model.data;
+    if (inputRef === undefined) return undefined;
+    return createDatasetSelection(createPrimaryRef(inputRef, filterRef));
+  },
+  set: (selection) => {
+    const inputRef = selection?.primary.column;
+    const prev = app.model.data.inputRef;
+    const sameRun =
+      inputRef !== undefined && prev !== undefined && plRefsEqual(inputRef, prev, true);
+    app.model.data.inputRef = inputRef;
+    app.model.data.filterRef = selection?.primary.filter;
+    if (sameRun) return;
+    app.model.data.selectedChainRefs = [];
+    app.model.data.numberingScheme = undefined;
+    app.model.data.clonotypeDefinition = [];
+  },
+});
 
 // Chain labels from the workflow that produced the last results.
 // These are always in sync with the stats indices regardless of current UI selection.
@@ -100,21 +122,23 @@ const chainLabels = computed(
   () => (app.model.outputs.runChainLabels as string[] | undefined) ?? [],
 );
 
-// Detect stale results: snapshot the inputRef when stats arrive, then compare against
-// the current selection. Hides results when the user switches datasets before the new run completes.
+// Detect stale results: snapshot the dataset and subset when stats arrive, then compare against
+// the current selection. Hides results when the user switches either before the new run completes.
+const currentSelection = () =>
+  JSON.stringify([app.model.data.inputRef, app.model.data.filterRef ?? null]);
 const resultsRunRef = ref<unknown>(undefined);
 watch(
   () => app.model.outputs.perChainStats,
   (stats) => {
     if (stats && stats.length > 0) {
-      resultsRunRef.value = JSON.stringify(app.model.data.inputRef);
+      resultsRunRef.value = currentSelection();
     }
   },
   { immediate: true },
 );
 const resultsMatchCurrentArgs = computed(() => {
   if (!resultsRunRef.value) return false;
-  return resultsRunRef.value === JSON.stringify(app.model.data.inputRef);
+  return resultsRunRef.value === currentSelection();
 });
 
 // True if at least one non-empty chain produced an ANARCI log
@@ -187,12 +211,16 @@ function numberingWarningForChain(ns: { total: number; numbered: number } | unde
     title="Redefine Clonotypes"
   >
     <!-- Input selection: VDJ dataset → chains → definition columns -->
-    <PlDropdownRef
-      v-model="app.model.data.inputRef"
+    <PlDatasetSelector
+      v-model="inputSelection"
       label="VDJ dataset"
       :options="app.model.outputs.inputOptions"
-      @update:model-value="setMixcrRun"
-    />
+    >
+      <template #tooltip>
+        Pick a run, or a subset of one of its chains (bulk) or receptors (single-cell). With a
+        subset, only that chain or receptor is redefined, and only the subset's clonotypes.
+      </template>
+    </PlDatasetSelector>
 
     <!-- Only shown when multiple chains available (single-cell with multiple receptor types) -->
     <PlDropdownMulti
@@ -226,8 +254,8 @@ function numberingWarningForChain(ns: { total: number; numbered: number } | unde
       <template #tooltip>
         Keep only this many redefined clonotypes, ranked by their total abundance summed across
         samples. Leave empty to keep all of them. <br />
-        Abundance fractions are still reported relative to the whole sample, not to the retained
-        subset.
+        Abundance fractions are still reported relative to all input clonotypes of the sample (the
+        picked subset, if any), not to the retained top clonotypes.
       </template>
     </PlNumberField>
 
@@ -296,7 +324,7 @@ function numberingWarningForChain(ns: { total: number; numbered: number } | unde
         <!-- Chain label header only shown when multiple chains were processed -->
         <h4 v-if="chainLabels.length > 1" style="margin: 0 0 4px 0">{{ chainLabels[chainIdx] }}</h4>
         <PlAlert v-if="stats && stats.nClonotypesBefore === 0" type="warn">
-          The input dataset is empty. Please choose a different dataset.
+          The input dataset or subset is empty. Please choose a different one.
         </PlAlert>
         <template v-else>
           <PlAlert
