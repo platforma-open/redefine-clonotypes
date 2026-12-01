@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.redefine-clonotypes.anarci-numbering
 
+## 1.2.5
+
+### Patch Changes
+
+- 7bb4b48: Images are now published in layers per package, so updates download less.
+
 ## 1.2.4
 
 ### Patch Changes

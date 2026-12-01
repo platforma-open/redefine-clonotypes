@@ -1,5 +1,11 @@
 # @platforma-open/milaboratories.redefine-clonotypes.assembling-fasta
 
+## 1.1.4
+
+### Patch Changes
+
+- 7bb4b48: Images are now published in layers per package, so updates download less.
+
 ## 1.1.3
 
 ### Patch Changes
