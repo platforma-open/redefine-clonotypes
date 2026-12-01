@@ -67,28 +67,35 @@ watchEffect(() => {
 // Stable fingerprint of chain options — reduces the option array to a primitive string
 // so Vue's watch compares by value, not reference. This prevents false triggers from
 // model re-evaluations that produce new array objects with identical contents.
+// Built from the refs: runs with the same chains have the same labels.
 const chainOptionsKey = computed(() => {
   const options = app.model.outputs.chainOptions;
   if (!options || options.length === 0) return "";
-  return options.map((opt) => opt.label).join("\0");
+  return options.map((opt) => `${opt.value.blockId}/${opt.value.name}`).join("\0");
 });
 
-// Auto-select all chains when options genuinely change (e.g., run switch or initial load).
-// Only triggers when selectedChainRefs is empty — avoids overriding manual deselections.
+// Keep the selected chains that are still offered, or select all when none is (run switch,
+// initial load). A subset offers only its own chain, so this also drops the other chains when
+// a subset is picked, or when the subset moves to another chain.
 watch(
   chainOptionsKey,
   () => {
     const options = app.model.outputs.chainOptions;
     if (!options || options.length === 0) return;
-    if (app.model.data.selectedChainRefs.length === 0) {
+    const selected = app.model.data.selectedChainRefs;
+    const kept = selected.filter((ref) => options.some((opt) => plRefsEqual(opt.value, ref, true)));
+    if (kept.length === 0) {
       app.model.data.selectedChainRefs = options.map((opt) => opt.value);
+    } else if (kept.length < selected.length) {
+      app.model.data.selectedChainRefs = kept;
     }
   },
   { immediate: true },
 );
 
 // The selector picks a run, or a run plus a subset of one of its chains.
-// Switching the run clears its dependent args; switching only the subset keeps them.
+// Switching the run clears its dependent args; switching only the subset keeps them (the
+// chain watch above drops chains the subset doesn't cover).
 const inputSelection = computed<DatasetSelection | undefined>({
   get: () => {
     const { inputRef, filterRef } = app.model.data;
@@ -210,8 +217,8 @@ function numberingWarningForChain(ns: { total: number; numbered: number } | unde
       :options="app.model.outputs.inputOptions"
     >
       <template #tooltip>
-        A subset restricts only its own chain (bulk) or receptor (single-cell); the other chains use
-        all their clonotypes.
+        Pick a run, or a subset of one of its chains (bulk) or receptors (single-cell). With a
+        subset, only that chain or receptor is redefined, and only the subset's clonotypes.
       </template>
     </PlDatasetSelector>
 

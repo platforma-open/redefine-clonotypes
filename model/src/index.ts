@@ -74,6 +74,18 @@ const DATASET_KEY_AXES: ReadonlySet<string> = new Set([
   "pl7.app/vdj/scClonotypeKey",
 ]);
 
+/** Same axis name and domain: the workflow's test for the subset's chain (process.tpl.tengo). */
+function isSameKeyAxis(a: AxisSpec, b: AxisSpec): boolean {
+  const da = a.domain ?? {};
+  const db = b.domain ?? {};
+  const keys = Object.keys(da);
+  return (
+    a.name === b.name &&
+    keys.length === Object.keys(db).length &&
+    keys.every((k) => da[k] === db[k])
+  );
+}
+
 /** On CDR3 numbering the ANARCI fields are Null, or errored in older runs; a Null log never settles. */
 function isCdr3Numbering(outputs: TreeNodeAccessor | undefined, chainIdx: number): boolean {
   return (
@@ -273,6 +285,15 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
     const runId = runSpec.axesSpec[1]?.domain?.["pl7.app/vdj/clonotypingRunId"];
     if (!runId) return undefined;
 
+    // A subset is keyed by the clonotype axis of the chain (bulk) or receptor (single-cell) it
+    // was made on: only that chain is offered.
+    const filterRef = ctx.data.filterRef;
+    const subsetAxis =
+      filterRef === undefined
+        ? undefined
+        : ctx.resultPool.getPColumnSpecByRef(filterRef)?.axesSpec[0];
+    if (filterRef !== undefined && subsetAxis === undefined) return undefined;
+
     // Find all chain/isotype tables associated with this run
     return ctx.resultPool
       .getOptions(
@@ -304,8 +325,12 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
       )
       .filter((opt) => {
         // Exclude chains already redefined by this or another redefine-clonotypes block
-        const spec = ctx.resultPool.getPColumnSpecByRef(opt.ref);
-        return spec?.axesSpec[1]?.domain?.["pl7.app/redefined-by"] === undefined;
+        const keyAxis = ctx.resultPool.getPColumnSpecByRef(opt.ref)?.axesSpec[1];
+        if (keyAxis?.domain?.["pl7.app/redefined-by"] !== undefined) return false;
+        // With a subset, only the chain it was made on
+        return (
+          subsetAxis === undefined || (keyAxis !== undefined && isSameKeyAxis(keyAxis, subsetAxis))
+        );
       })
       .map((opt) => ({ value: opt.ref, label: opt.label }));
   })
