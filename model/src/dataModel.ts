@@ -28,15 +28,10 @@ export const blockDataModel = new DataModelBuilder({ kind })
     ...rest,
     subtitleLabel: defaultBlockLabel === NO_DEFINITION_SUBTITLE ? "" : defaultBlockLabel,
   }))
-  .init(({ params }) => ({
-    customBlockLabel: params?.customBlockLabel ?? "",
+  // Defaults only: data from params is `applyParams(defaults, params)`.
+  .init(() => ({
+    customBlockLabel: "",
     subtitleLabel: "",
-    inputRef: params?.inputRef,
-    filterRef: params?.filterRef,
-    selectedChainRefs: params?.selectedChainRefs ?? [],
-    clonotypeDefinition: params?.clonotypeDefinition ?? [],
-    numberingScheme: params?.numberingScheme,
-    topClonotypes: params?.topClonotypes,
-    mem: params?.mem,
-    cpu: params?.cpu,
+    selectedChainRefs: [],
+    clonotypeDefinition: [],
   }));

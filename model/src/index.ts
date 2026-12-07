@@ -17,6 +17,7 @@ import {
 } from "@platforma-sdk/model";
 import { blockDataModel } from "./dataModel";
 import { defaultSubtitle, labelFromParams } from "./label";
+import { applyParams, templateParams } from "./params";
 import type { BlockArgs } from "./types";
 
 /** synthetic-repertoire-profiler keys its variants on pl7.app/variantKey and scopes
@@ -126,20 +127,8 @@ export const platforma = BlockModelV3.create({ dataModel: blockDataModel, kind }
     };
   })
 
-  // Inverse of the kind's init-params contract: every field a user sets by
-  // hand. `subtitleLabel` is result-pool text from the source project, so it is
-  // never templated.
-  .templateParams((data) => ({
-    inputRef: data.inputRef,
-    filterRef: data.filterRef,
-    selectedChainRefs: data.selectedChainRefs,
-    clonotypeDefinition: data.clonotypeDefinition,
-    numberingScheme: data.numberingScheme,
-    topClonotypes: data.topClonotypes,
-    customBlockLabel: data.customBlockLabel,
-    mem: data.mem,
-    cpu: data.cpu,
-  }))
+  .templateParams(templateParams)
+  .applyParams(applyParams)
 
   .output("inputOptions", (ctx): DatasetOption[] => {
     // Discover clonotyping runs by finding anchor columns with clonotypingRunId.
