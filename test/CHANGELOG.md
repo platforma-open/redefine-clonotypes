@@ -1,5 +1,13 @@
 # @platforma-open/milaboratories.redefine-clonotypes.test
 
+## 1.6.1
+
+### Patch Changes
+
+- Updated dependencies [b84dec8]
+- Updated dependencies [26c0a1d]
+  - @platforma-open/milaboratories.redefine-clonotypes.model@1.15.0
+
 ## 1.6.0
 
 ### Minor Changes

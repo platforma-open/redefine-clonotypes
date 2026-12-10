@@ -1,5 +1,14 @@
 # @platforma-open/milaboratories.redefine-clonotypes.ui
 
+## 1.15.0
+
+### Patch Changes
+
+- 26c0a1d: Update the Platforma SDK to 1.97.
+- Updated dependencies [b84dec8]
+- Updated dependencies [26c0a1d]
+  - @platforma-open/milaboratories.redefine-clonotypes.model@1.15.0
+
 ## 1.14.0
 
 ### Minor Changes

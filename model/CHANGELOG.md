@@ -1,5 +1,15 @@
 # @platforma-open/milaboratories.redefine-clonotypes.model
 
+## 1.15.0
+
+### Minor Changes
+
+- b84dec8: The block declares `applyParams`, which puts its params onto existing block data; a block created from params is now the defaults with the params applied.
+
+### Patch Changes
+
+- 26c0a1d: Update the Platforma SDK to 1.97.
+
 ## 1.14.0
 
 ### Minor Changes
